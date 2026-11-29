@@ -33,8 +33,16 @@ struct StudioView: View {
             .navigationTitle("Soundfont Studio")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { synth?.allOff(); dismiss() } } }
-            .fileImporter(isPresented: $pickSoundFont, allowedContentTypes: [UTType(filenameExtension: "sf2") ?? .data], allowsMultipleSelection: false) { result in
-                if case .success(let urls) = result, let u = urls.first { importSoundFont(u) }
+            // picked as a local copy (asCopy): no security scope, iCloud files downloaded first
+            .sheet(isPresented: $pickSoundFont) {
+                CopyingDocumentPicker(types: [UTType(filenameExtension: "sf2") ?? .data, .data], multiple: false) { urls in
+                    pickSoundFont = false
+                    if let u = urls.first {
+                        importSoundFont(u)
+                        try? FileManager.default.removeItem(at: u)
+                    }
+                }
+                .ignoresSafeArea()
             }
             .onAppear(perform: load)
             .onDisappear { synth?.allOff() }
