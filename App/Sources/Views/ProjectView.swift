@@ -175,6 +175,8 @@ struct ProjectView: View {
                 }
                 .buttonStyle(MaiButtonStyle(kind: .primary))
                 .disabled(library.isBusy)
+                Button { openTiles() } label: { Label("Piano Tiles", systemImage: "pianokeys") }
+                    .buttonStyle(MaiButtonStyle(kind: .secondary))
             } else {
                 HStack(spacing: 10) {
                     Button { Task { if let p = await library.remix(project) { project = p } } } label: { Label("Remix", systemImage: "shuffle") }
@@ -270,26 +272,49 @@ struct ProjectView: View {
         let custom = settings.customSoundFont
         Task.detached(priority: .userInitiated) {
             do {
-                let score: Score
-                if let d = try? Data(contentsOf: ProjectStore.file(p, "score.mid")) {
-                    score = try MIDIFile.parse(data: d, title: p.title)
-                } else if let f = ProjectStore.loadFeatures(p) {
-                    // audio projects: build a score from the transcribed melody/harmony
-                    let notes = f.melody.map { MusicNote(pitch: $0.pitch, startBeat: $0.beat, durationBeats: $0.duration, velocity: Int(60 + 60 * $0.strength)) }
-                        + f.harmony.map { MusicNote(pitch: $0.pitch, startBeat: $0.beat, durationBeats: $0.duration, velocity: 70, channel: 1) }
-                    score = Score(title: p.title, tempo: f.tempo.withOffset(0), timeSignatures: f.timeSignatures, notes: notes)
-                } else { throw AppError.message("No notes available for Piano Tiles.") }
-                let tiles = PianoTilesBuilder.build(score: score)
-                let sf = try? SoundFontLibrary.load(custom: custom).0
+                var tiles: [Tile]
+                var backing: AudioSamples? = nil
+                if p.source != .audio && p.source != .chart, let d = try? Data(contentsOf: ProjectStore.file(p, "score.mid")) {
+                    // scores: every tap plays the notes with the SoundFont
+                    tiles = PianoTilesBuilder.build(score: try MIDIFile.parse(data: d, title: p.title))
+                } else {
+                    // MP3 / audio songs and imported charts: the song itself plays, tiles follow its notes
+                    tiles = PianoTilesBuilder.build(events: try Self.tileEvents(p))
+                    backing = try AudioIO.decode(url: ProjectStore.file(p, p.trackFile), asIs: p.isImportedChart)
+                }
+                guard !tiles.isEmpty else { throw AppError.message("No notes available for Piano Tiles.") }
+                let sf = backing == nil ? try? SoundFontLibrary.load(custom: custom).0 : nil
+                let song = backing
                 await MainActor.run {
                     loadingPlayer = false
-                    let session = TilesSession(tiles: tiles, soundFont: sf)
+                    let session = TilesSession(tiles: tiles, soundFont: sf, backing: song)
                     tilesLaunch = TilesLaunch(session: session, presets: PresetItem.list(sf))
                     if autoOpen == "tiles" { session.auto = true; session.start() }
                 }
             } catch {
                 await MainActor.run { loadingPlayer = false; library.errorMessage = error.localizedDescription }
             }
+        }
+    }
+
+    /// Note events on the track.mp3 / track.ogg timeline (seconds).
+    nonisolated static func tileEvents(_ p: SongProject) throws -> [(time: Double, duration: Double, pitch: Int)] {
+        if p.isImportedChart {
+            let m = MaidataFile(text: ProjectStore.maidataText(p) ?? "")
+            guard let d = [Difficulty.master, .expert, .remaster, .advanced, .basic, .easy].first(where: { m.chartBody($0) != nil }),
+                  let body = m.chartBody(d) else { throw AppError.message("This chart has no playable difficulty.") }
+            let chart = try SimaiParser.parse(body)
+            let first = m.firstOffset(d)
+            // button 1..8 around the ring becomes a rising/falling contour
+            return chart.notes.map { n in
+                (time: first + n.time, duration: n.holdLength ?? 0.2, pitch: 60 + 2 * (n.location.buttonIndex ?? 4))
+            }
+        }
+        guard let f = ProjectStore.loadFeatures(p) else { throw AppError.message("Analysis data missing — please re-import the song.") }
+        // features are on the source-audio timeline; track.mp3 is shifted by trackShift
+        return f.melody.map { m in
+            let t0 = f.tempo.time(atBeat: m.beat), t1 = f.tempo.time(atBeat: m.beat + m.duration)
+            return (time: t0 + p.trackShift, duration: t1 - t0, pitch: m.pitch)
         }
     }
 }

@@ -1,7 +1,47 @@
 import SwiftUI
 import UIKit
 import QuartzCore
+import AVFoundation
 import MaiCore
+
+/// Plays the song (MP3 / OGG) under Piano Tiles, sample-aligned to the tiles' timeline.
+final class BackingTrack {
+    private let engine = AVAudioEngine()
+    private let node = AVAudioPlayerNode()
+    private let buffer: AVAudioPCMBuffer
+
+    init?(audio: AudioSamples) {
+        guard let b = AudioIO.pcmBuffer(from: audio) else { return nil }
+        buffer = b
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: b.format)
+        do { try engine.start() } catch { return nil }
+    }
+
+    deinit { node.stop(); engine.stop() }
+
+    /// Starts playback so that song second `position` sounds `delay` seconds from now.
+    func play(from position: Double, after delay: Double) {
+        node.stop()
+        let sr = buffer.format.sampleRate
+        let latency = engine.outputNode.presentationLatency
+        var pos = position, wait = delay - latency
+        if wait < 0 { pos -= wait; wait = 0 }
+        let startFrame = AVAudioFrameCount(max(0, pos * sr))
+        guard startFrame < buffer.frameLength,
+              let seg = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength - startFrame) else { return }
+        seg.frameLength = buffer.frameLength - startFrame
+        for c in 0..<Int(buffer.format.channelCount) {
+            seg.floatChannelData![c].update(from: buffer.floatChannelData![c] + Int(startFrame), count: Int(seg.frameLength))
+        }
+        node.scheduleBuffer(seg, at: nil)
+        node.play(at: AVAudioTime(hostTime: mach_absolute_time() + AVAudioTime.hostTime(forSeconds: wait)))
+    }
+
+    func stop() { node.stop() }
+}
 
 struct PresetItem: Identifiable, Hashable {
     let program: Int
@@ -18,6 +58,8 @@ final class TilesSession: ObservableObject {
     let tiles: [Tile]
     private(set) var judge: TilesJudge
     let synth: SynthPlayer?
+    /// The song itself (MP3 / audio projects and imported charts); taps are then silent.
+    let backing: BackingTrack?
     @Published var program: Int? = nil
     @Published var auto = false
     @Published var running = false
@@ -30,10 +72,11 @@ final class TilesSession: ObservableObject {
     let lead: Double = 2.0
     private var finishing = false
 
-    init(tiles: [Tile], soundFont: SoundFont?) {
+    init(tiles: [Tile], soundFont: SoundFont?, backing: AudioSamples? = nil) {
         self.tiles = tiles
         judge = TilesJudge(tiles: tiles)
         synth = soundFont.flatMap { try? SynthPlayer(soundFont: $0) }
+        self.backing = backing.flatMap { BackingTrack(audio: $0) }
     }
 
     var time: Double { running ? CACurrentMediaTime() - startHost - lead : -lead }
@@ -47,11 +90,26 @@ final class TilesSession: ObservableObject {
         finishing = false
         startHost = CACurrentMediaTime()
         running = true
+        // song second 0 = tile time 0; the clock starts at -lead
+        backing?.play(from: 0, after: lead)
     }
 
     func stop() {
         running = false
         synth?.allOff()
+        backing?.stop()
+    }
+
+    /// Hit line position (fraction of the playfield height) shared by renderer and touch.
+    static let hitFraction: CGFloat = 0.84
+
+    /// Where a tile is on screen at time t.
+    func rect(_ tile: Tile, size: CGSize, at t: Double) -> CGRect {
+        let laneW = size.width / 4, hitY = size.height * Self.hitFraction
+        let speed = Double(hitY) / approach
+        let yBottom = hitY - CGFloat((tile.time - t) * speed)
+        let height = max(laneW * 0.9, CGFloat(tile.duration * speed))
+        return CGRect(x: CGFloat(tile.lane) * laneW + 2, y: yBottom - height, width: laneW - 4, height: height)
     }
 
     func play(_ tile: Tile) {
@@ -91,7 +149,12 @@ final class TilesSession: ObservableObject {
         for (p, ts) in began {
             let lane = max(0, min(3, Int(p.x / laneW)))
             let t = time - (now - ts)
-            if let hit = judge.tap(lane: lane, at: t) {
+            // the finger has to land on the tile itself (a little slack around it)
+            let slack = laneW * 0.35
+            let onTile: (Tile) -> Bool = { [unowned self] tile in
+                self.rect(tile, size: size, at: t).insetBy(dx: 0, dy: -slack).contains(p)
+            }
+            if let hit = judge.tap(lane: lane, at: t, accept: onTile) {
                 play(hit.tile)
                 let c: Color = hit.result == .perfect ? MaiColor.yellow : (hit.result == .great ? MaiColor.pink : MaiColor.mint)
                 lastResults.append((lane, hit.result.rawValue, time, c))
@@ -141,7 +204,7 @@ struct PianoTilesView: View {
                         .background(Capsule().fill(Color.white.opacity(0.85)))
                     }
                     Spacer()
-                    Menu {
+                    if session.backing == nil { Menu {
                         Button("Original instruments") { session.program = nil }
                         ForEach(presets) { p in
                             Button("\(p.program + 1). \(p.name)") { session.program = p.program }
@@ -151,7 +214,7 @@ struct PianoTilesView: View {
                             .font(MaiFont.bold(13)).foregroundColor(.white)
                             .padding(.horizontal, 12).padding(.vertical, 8)
                             .background(Capsule().fill(LinearGradient(colors: [MaiColor.violet, MaiColor.pink], startPoint: .leading, endPoint: .trailing)))
-                    }
+                    } }
                 }
                 .padding(.horizontal, 12)
                 Spacer()
@@ -162,7 +225,7 @@ struct PianoTilesView: View {
                             Text("Max combo \(session.judge.maxCombo) / \(session.tiles.count)").font(MaiFont.bold(15)).foregroundColor(.gray)
                         } else {
                             Text("PIANO TILES").font(MaiFont.title(30)).foregroundColor(.black)
-                            Text("Tap the black tiles on the line. Hold long tiles.\nTwo tiles at once share the same length.").font(MaiFont.body(13)).foregroundColor(.gray).multilineTextAlignment(.center)
+                            Text(session.backing == nil ? "Tap the black tiles as they reach the line. Hold long tiles.\nTwo tiles at once share the same length." : "Tap the black tiles as they reach the line, in time with the song. Hold long tiles.").font(MaiFont.body(13)).foregroundColor(.gray).multilineTextAlignment(.center)
                         }
                         Toggle("Auto play", isOn: $session.auto).font(MaiFont.bold(15)).tint(MaiColor.pink).frame(maxWidth: 220)
                         Button(session.finished ? "Play again" : "Start") { session.start() }.buttonStyle(MaiButtonStyle(kind: .primary))
@@ -188,7 +251,7 @@ enum TilesRenderer {
     static func draw(_ ctx: inout GraphicsContext, size: CGSize, s: TilesSession) {
         let w = size.width, h = size.height
         let laneW = w / 4
-        let hitY = h * 0.84
+        let hitY = h * TilesSession.hitFraction
         let speed = Double(hitY) / s.approach
         let t = s.time
         for lane in 0..<4 {
@@ -216,6 +279,11 @@ enum TilesRenderer {
                         let held = max(0, min(1, (t - tile.time) / tile.duration))
                         let fill = CGRect(x: rect.minX, y: rect.maxY - rect.height * CGFloat(held), width: rect.width, height: rect.height * CGFloat(held))
                         ctx.fill(Path(roundedRect: fill, cornerRadius: 6), with: .linearGradient(Gradient(colors: [MaiColor.cyan, MaiColor.pink]), startPoint: CGPoint(x: fill.midX, y: fill.maxY), endPoint: CGPoint(x: fill.midX, y: fill.minY)))
+                        if held < 1 && rect.minY < hitY {
+                            // held: the button stays under the finger on the hit line
+                            ctx.fill(Path(ellipseIn: CGRect(x: rect.midX - 12, y: hitY - 12, width: 24, height: 24)), with: .color(.white))
+                            ctx.stroke(Path(ellipseIn: CGRect(x: rect.midX - 12, y: hitY - 12, width: 24, height: 24)), with: .color(MaiColor.cyan), lineWidth: 3)
+                        }
                     }
                 }
             } else {
@@ -223,7 +291,11 @@ enum TilesRenderer {
                 if tile.isLong {
                     var spine = Path(); spine.move(to: CGPoint(x: rect.midX, y: rect.minY + 12)); spine.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - 12))
                     ctx.stroke(spine, with: .color(MaiColor.cyan.opacity(0.8)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                    ctx.fill(Path(ellipseIn: CGRect(x: rect.midX - 9, y: rect.maxY - 26, width: 18, height: 18)), with: .color(MaiColor.cyan))
+                    // the press button sits where the finger taps: the tile's bottom, stopping on the hit line
+                    let by = min(rect.maxY - 17, hitY - 9)
+                    if by > rect.minY + 9 {
+                        ctx.fill(Path(ellipseIn: CGRect(x: rect.midX - 9, y: by - 9, width: 18, height: 18)), with: .color(MaiColor.cyan))
+                    }
                 }
                 if tile.partner != nil {
                     ctx.stroke(path, with: .color(MaiColor.yellow), lineWidth: 2)

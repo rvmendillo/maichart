@@ -71,6 +71,7 @@ public enum PianoTilesBuilder {
         // lane assignment following the melodic contour; pairs use two different lanes
         var tiles: [Tile] = []
         var prevLane = 1
+        var prevLanes: Set<Int> = []
         var prevPitch = rows.first?.pitch ?? 60
         let allNotes = score.notes.filter { options.includeDrums || !$0.isDrum }.sorted { $0.startBeat < $1.startBeat }
         var noteCursor = 0
@@ -82,9 +83,8 @@ public enum PianoTilesBuilder {
             if iv > 0 { lane = min(options.lanes - 1, prevLane + (iv > 4 ? 2 : 1)) }
             else if iv < 0 { lane = max(0, prevLane - (iv < -4 ? 2 : 1)) }
             else { lane = prevLane }
-            if lane == prevLane && nextStart - start < 0.35 && ri > 0 {
-                lane = prevLane == 0 ? 1 : (prevLane == options.lanes - 1 ? options.lanes - 2 : prevLane + (rng.chance(0.5) ? 1 : -1))
-            }
+            // never two tiles in a row in the same lane: move to the next free lane
+            lane = freeLane(near: lane, avoiding: prevLanes, direction: iv == 0 ? (rng.chance(0.5) ? 1 : -1) : (iv > 0 ? 1 : -1), lanes: options.lanes)
             // tile length: musical duration, but never overlapping the next row
             let durSec = max(0.12, min(t(r.beat + r.dur) - start, nextStart - start - 0.02))
             let isLong = r.dur >= options.longTileBeats && durSec >= 0.35
@@ -110,15 +110,51 @@ public enum PianoTilesBuilder {
                 // the chord partner gets its own lane and the SAME length
                 var lane2 = lane >= 2 ? lane - 2 : lane + 2
                 if lane2 >= options.lanes { lane2 = options.lanes - 1 }
-                if lane2 == lane { lane2 = (lane + 1) % options.lanes }
+                lane2 = freeLane(near: lane2, avoiding: prevLanes.union([lane]), direction: lane2 >= lane ? 1 : -1, lanes: options.lanes)
                 let melodySounds = sounds
                 tiles.append(Tile(id: id, lane: lane, time: start, duration: durSec, isLong: isLong, partner: id + 1, sounds: melodySounds, pitch: r.pitch))
                 let partnerSounds = [Tile.Sound(pitch: second, velocity: 90, channel: 0, program: 0, isDrum: false, delay: 0, duration: durSec)]
                 tiles.append(Tile(id: id + 1, lane: lane2, time: start, duration: durSec, isLong: isLong, partner: id, sounds: partnerSounds, pitch: second))
+                prevLanes = [lane, lane2]
             } else {
+                prevLanes = [lane]
                 tiles.append(Tile(id: id, lane: lane, time: start, duration: durSec, isLong: isLong, partner: nil, sounds: sounds, pitch: r.pitch))
             }
             prevLane = lane
+            prevPitch = r.pitch
+        }
+        return tiles
+    }
+
+    /// First lane at or next to `lane` (searching in `direction`, then the other way) not in `avoiding`.
+    static func freeLane(near lane: Int, avoiding: Set<Int>, direction: Int, lanes: Int) -> Int {
+        let d = direction >= 0 ? 1 : -1
+        for step in 0..<lanes {
+            for cand in [lane + d * step, lane - d * step] where cand >= 0 && cand < lanes && !avoiding.contains(cand) { return cand }
+        }
+        return lane
+    }
+
+    /// Tiles from timed events without a score (MP3 songs, imported charts): the song itself is the music,
+    /// so taps carry no synth sounds. Pitch only shapes the lane contour.
+    public static func build(events: [(time: Double, duration: Double, pitch: Int)], options: Options = Options()) -> [Tile] {
+        var rng = SeededRandom(seed: options.seed)
+        let sorted = events.sorted { $0.time < $1.time }
+        var rows: [(time: Double, duration: Double, pitch: Int)] = []
+        for e in sorted where rows.last.map({ e.time - $0.time >= options.minGap }) ?? true { rows.append(e) }
+        var tiles: [Tile] = []
+        var prevLanes: Set<Int> = []
+        var lane = 1
+        var prevPitch = rows.first?.pitch ?? 60
+        for (i, r) in rows.enumerated() {
+            let next = i + 1 < rows.count ? rows[i + 1].time : r.time + 2
+            let iv = r.pitch - prevPitch
+            if iv > 0 { lane = min(options.lanes - 1, lane + (iv > 4 ? 2 : 1)) } else if iv < 0 { lane = max(0, lane - (iv < -4 ? 2 : 1)) }
+            lane = freeLane(near: lane, avoiding: prevLanes, direction: iv == 0 ? (rng.chance(0.5) ? 1 : -1) : (iv > 0 ? 1 : -1), lanes: options.lanes)
+            let dur = max(0.12, min(r.duration, next - r.time - 0.02))
+            tiles.append(Tile(id: tiles.count, lane: lane, time: r.time, duration: dur, isLong: r.duration >= 0.45 && dur >= 0.35,
+                              partner: nil, sounds: [], pitch: r.pitch))
+            prevLanes = [lane]
             prevPitch = r.pitch
         }
         return tiles
@@ -138,8 +174,8 @@ public final class TilesJudge {
     public init(tiles: [Tile]) { self.tiles = tiles }
 
     /// Tap in a lane at time t. Returns the tile that was hit.
-    public func tap(lane: Int, at t: Double) -> (tile: Tile, result: Result)? {
-        let candidates = tiles.filter { $0.lane == lane && results[$0.id] == nil && abs($0.time - t) <= 0.18 }
+    public func tap(lane: Int, at t: Double, accept: (Tile) -> Bool = { _ in true }) -> (tile: Tile, result: Result)? {
+        let candidates = tiles.filter { $0.lane == lane && results[$0.id] == nil && abs($0.time - t) <= 0.18 && accept($0) }
         guard let tile = candidates.min(by: { abs($0.time - t) < abs($1.time - t) }) else { return nil }
         let dt = abs(tile.time - t)
         let r: Result = dt <= 0.05 ? .perfect : (dt <= 0.1 ? .great : .good)

@@ -23,12 +23,38 @@ final class TilesAndExportTests: XCTestCase {
                 for k in 1..<max(1, l.count) { XCTAssertLessThanOrEqual(l[k - 1].time + l[k - 1].duration, l[k].time + 1e-6, "\(file) lane \(lane) overlap") }
             }
             XCTAssertTrue(tiles.allSatisfy { !$0.sounds.isEmpty })
+            assertNoConsecutiveLane(tiles, file)
             // autoplay judge
             let j = TilesJudge(tiles: tiles)
             for tile in tiles { _ = j.tap(lane: tile.lane, at: tile.time) }
             j.update(1000)
             XCTAssertEqual(j.maxCombo, tiles.count)
         }
+    }
+
+    /// Consecutive rows never reuse a lane (no stacked black tiles in one column).
+    func assertNoConsecutiveLane(_ tiles: [Tile], _ label: String) {
+        let rows = Dictionary(grouping: tiles, by: { Int(($0.time * 1000).rounded()) }).sorted { $0.key < $1.key }.map { Set($0.value.map { $0.lane }) }
+        for k in 1..<max(1, rows.count) {
+            XCTAssertTrue(rows[k].isDisjoint(with: rows[k - 1]), "\(label): row \(k) repeats lane \(rows[k].intersection(rows[k - 1]))")
+        }
+    }
+
+    func testPianoTilesFromEventsForSongsAndCharts() {
+        // e.g. an MP3's transcribed melody or an imported chart's notes: repeated pitches still alternate lanes
+        let pitches = [60, 60, 62, 64, 64, 64, 59, 72]
+        var events: [(time: Double, duration: Double, pitch: Int)] = []
+        var t = 1.0
+        for i in 0..<64 {
+            let dur: Double = i % 8 == 0 ? 0.6 : 0.2
+            events.append((time: t, duration: dur, pitch: pitches[i % 8]))
+            t += i % 8 == 0 ? 0.75 : 0.25
+        }
+        let tiles = PianoTilesBuilder.build(events: events)
+        XCTAssertEqual(tiles.count, 64)
+        XCTAssertTrue(tiles.allSatisfy { (0..<4).contains($0.lane) && $0.sounds.isEmpty })
+        XCTAssertTrue(tiles.contains { $0.isLong })
+        assertNoConsecutiveLane(tiles, "events")
     }
 
     func testTrackProducerAlignsForAppleAndNaiveDecoders() throws {
