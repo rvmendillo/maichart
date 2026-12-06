@@ -231,7 +231,35 @@ public final class JudgeEngine {
             return nil // judged when the hold ends
         }
         record(bi, slide: nil, j, offset: dt, time: t, position: n.position)
-        return events.last
+        let first = events.last
+        if n.kind == .touch { judgeTouchGroup(of: bi, j, offset: dt, at: t) }
+        return first
+    }
+
+    /// Distance (unit radii) between touch areas that still count as one group.
+    public static let touchGroupRange = 0.55
+
+    /// maimai rule: simultaneous touch notes next to each other form a group; hitting one hits the whole
+    /// group with the same judgement (one tap covers B7/B8/E8 together).
+    func judgeTouchGroup(of start: Int, _ j: Judgment, offset: Double, at t: Double) {
+        let t0 = chart.notes[start].time
+        var group = [start]
+        var k = 0
+        while k < group.count {
+            let p = chart.notes[group[k]].position
+            for i in chart.notes.indices where !states[i].headDone && chart.notes[i].kind == .touch
+                && abs(chart.notes[i].time - t0) < 0.001 && !group.contains(i)
+                && chart.notes[i].position.distance(to: p) <= Self.touchGroupRange {
+                group.append(i)
+            }
+            k += 1
+        }
+        for i in group.dropFirst() {
+            states[i].headDone = true
+            states[i].headJudgment = j
+            states[i].headOffset = offset
+            record(i, slide: nil, j, offset: offset, time: t, position: chart.notes[i].position)
+        }
     }
 
     /// Current finger positions (for holds and slide tracing).

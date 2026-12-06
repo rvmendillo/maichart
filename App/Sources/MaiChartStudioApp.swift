@@ -39,6 +39,7 @@ struct RootView: View {
         HomeView(initialScreen: initialScreen)
             .jobHost()
             .onOpenURL { url in Task { await library.openIncoming(url) } }
+            .task { Skin.reload() } // also creates Files › MaiChart Studio › Skin
             .onChange(of: scenePhase) { phase in
                 // like AstroDX: anything dropped into the Import folder is added when the app comes to the front
                 let testing = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil

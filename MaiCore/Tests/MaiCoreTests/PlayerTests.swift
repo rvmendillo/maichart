@@ -94,4 +94,18 @@ final class PlayerTests: XCTestCase {
         XCTAssertEqual(e.events.count, 2)
         XCTAssertEqual(e.events.last?.judgment, .criticalPerfect)
     }
+
+    func testRelatedTouchNotesAreHitTogether() throws {
+        // B7/B8/E8 at the same moment form one group; B3 is far away and stays separate
+        let chart = PlayChart(try SimaiParser.parse("(120){1}B7/B8/E8/B3,E"))
+        let e = JudgeEngine(chart: chart)
+        let b7 = try XCTUnwrap(chart.notes.first { $0.area == .b(7) })
+        let tHit = b7.time
+        e.touchDown(b7.position, at: tHit)
+        let judged = Set(e.events.map { $0.noteID })
+        XCTAssertEqual(judged.count, 3, "one tap judges the whole B7/B8/E8 group")
+        XCTAssertTrue(e.events.allSatisfy { $0.judgment == .criticalPerfect })
+        let b3 = try XCTUnwrap(chart.notes.first { $0.area == .b(3) })
+        XCTAssertFalse(judged.contains(b3.id))
+    }
 }

@@ -1,6 +1,44 @@
 import SwiftUI
 import MaiCore
 
+/// Optional note skin: PNGs placed in Files › MaiChart Studio › Skin replace the built-in vector drawing,
+/// so you can use an AstroDX-style skin you have. Missing images fall back to the built-in look.
+@MainActor
+enum Skin {
+    static let names = ["tap", "tap_each", "tap_break", "tap_ex", "star", "star_each", "star_break", "touch", "touch_each", "outline", "background"]
+    private(set) static var images: [String: Image] = [:]
+
+    static var folder: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("Skin", isDirectory: true)
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: dir.path) { try? fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        let readme = dir.appendingPathComponent("README.txt")
+        if !fm.fileExists(atPath: readme.path) {
+            let text = "Put PNG images here to skin the player (restart the song to apply):\n\n"
+                + names.map { "  \($0).png" }.joined(separator: "\n")
+                + "\n\ntap/star images are drawn as a square around the note (stars rotate); outline is drawn over the\n"
+                + "judgement ring area, background behind the whole field; touch is one of the four closing pieces (pointing at the centre)."
+            try? Data(text.utf8).write(to: readme)
+        }
+        return dir
+    }
+
+    static func reload() {
+        var out: [String: Image] = [:]
+        for n in names {
+            if let ui = UIImage(contentsOfFile: folder.appendingPathComponent(n + ".png").path) { out[n] = Image(uiImage: ui) }
+        }
+        images = out
+    }
+
+    static func image(_ base: String, each: Bool = false, isBreak: Bool = false) -> Image? {
+        if isBreak, let i = images[base + "_break"] { return i }
+        if each, let i = images[base + "_each"] { return i }
+        return images[base]
+    }
+}
+
 @MainActor
 enum PlayfieldRenderer {
     static func draw(_ ctx: inout GraphicsContext, size: CGSize, s: PlayerSession) {
@@ -16,6 +54,7 @@ enum PlayfieldRenderer {
         let disc = Path(ellipseIn: CGRect(x: c.x - R * 1.02, y: c.y - R * 1.02, width: R * 2.04, height: R * 2.04))
         ctx.fill(disc, with: .radialGradient(Gradient(colors: [Color(red: 0.1, green: 0.08, blue: 0.24), Color(red: 0.03, green: 0.03, blue: 0.1)]),
                                              center: c, startRadius: 0, endRadius: R))
+        if let bg = Skin.image("background") { ctx.draw(bg, in: CGRect(x: c.x - R * 1.25, y: c.y - R * 1.25, width: R * 2.5, height: R * 2.5)) }
         if s.settings.showSensors { drawSensors(&ctx, c: c, R: R) }
         if s.settings.showGuides {
             for b in 1...8 {
@@ -30,6 +69,7 @@ enum PlayfieldRenderer {
         let ringRect = CGRect(x: c.x - R, y: c.y - R, width: 2 * R, height: 2 * R)
         ctx.stroke(Path(ellipseIn: ringRect), with: .color(MaiColor.pink.opacity(0.25)), lineWidth: R * 0.06)
         ctx.stroke(Path(ellipseIn: ringRect), with: .color(.white.opacity(0.92)), lineWidth: R * 0.016)
+        if let outline = Skin.image("outline") { ctx.draw(outline, in: ringRect.insetBy(dx: -R * 0.2, dy: -R * 0.2)) }
         // button pads (light up under fingers)
         let fingersUnit = s.autoplay ? s.fingers : s.touchPoints.map { s.toUnit($0) }
         for b in 1...8 {
@@ -224,6 +264,13 @@ enum PlayfieldRenderer {
 
     static func drawTap(_ ctx: inout GraphicsContext, at p: CGPoint, radius r: CGFloat, color: Color, alpha: Double, ex: Bool, isBreak: Bool, t: Double) {
         let rect = CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)
+        if let img = Skin.image("tap", each: color == MaiColor.eachYellow, isBreak: isBreak) {
+            var c2 = ctx
+            c2.opacity = alpha
+            c2.draw(img, in: rect.insetBy(dx: -r * 0.3, dy: -r * 0.3))
+            if ex, let exImg = Skin.image("tap_ex") { c2.draw(exImg, in: rect.insetBy(dx: -r * 0.3, dy: -r * 0.3)) }
+            return
+        }
         if ex { ctx.stroke(Path(ellipseIn: rect.insetBy(dx: -r * 0.35, dy: -r * 0.35)), with: .color(.white.opacity(0.55 * alpha)), lineWidth: r * 0.25) }
         ctx.stroke(Path(ellipseIn: rect), with: .color(color.opacity(alpha)), lineWidth: r * 0.48)
         ctx.stroke(Path(ellipseIn: rect.insetBy(dx: r * 0.2, dy: r * 0.2)), with: .color(.white.opacity(0.85 * alpha)), lineWidth: r * 0.12)
@@ -247,6 +294,14 @@ enum PlayfieldRenderer {
     }
 
     static func drawStar(_ ctx: inout GraphicsContext, at p: CGPoint, radius r: CGFloat, rotation: Double, color: Color, alpha: Double) {
+        if let img = Skin.image("star", each: color == MaiColor.eachYellow, isBreak: color == MaiColor.breakOrange) {
+            var c2 = ctx
+            c2.opacity = alpha
+            c2.translateBy(x: p.x, y: p.y)
+            c2.rotate(by: .radians(rotation))
+            c2.draw(img, in: CGRect(x: -r * 1.3, y: -r * 1.3, width: r * 2.6, height: r * 2.6))
+            return
+        }
         let path = starPath(at: p, radius: r, rotation: rotation)
         ctx.fill(path, with: .color(color.opacity(alpha)))
         ctx.stroke(path, with: .color(.white.opacity(0.95 * alpha)), style: StrokeStyle(lineWidth: r * 0.16, lineJoin: .round))
@@ -279,6 +334,15 @@ enum PlayfieldRenderer {
             let tip = CGPoint(x: p.x + dir.x * dist, y: p.y + dir.y * dist)
             let baseC = CGPoint(x: tip.x + dir.x * size * 1.2, y: tip.y + dir.y * size * 1.2)
             let perp = CGPoint(x: -dir.y, y: dir.x)
+            if let img = Skin.image("touch", each: color == MaiColor.eachYellow) {
+                // skin piece drawn with its top pointing at the sensor centre
+                var c2 = ctx
+                c2.opacity = alpha
+                c2.translateBy(x: (tip.x + baseC.x) / 2, y: (tip.y + baseC.y) / 2)
+                c2.rotate(by: .radians(a - .pi / 2))
+                c2.draw(img, in: CGRect(x: -size * 1.2, y: -size * 1.2, width: size * 2.4, height: size * 2.4))
+                continue
+            }
             var tri = Path()
             tri.move(to: tip)
             tri.addLine(to: CGPoint(x: baseC.x + perp.x * size, y: baseC.y + perp.y * size))

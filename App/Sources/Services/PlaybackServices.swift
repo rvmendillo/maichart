@@ -150,6 +150,10 @@ enum HitSounds {
             let wobble = 0.5 + 0.5 * sin(twoPi * 18.0 * t)
             return 0.35 * nz(t) * exp(-t * 10.0) * wobble
         }
+        out["slideend"] = buf(0.12) { t in
+            let tone = 0.4 * sin(twoPi * 1975.0 * t) + 0.25 * sin(twoPi * 2637.0 * t)
+            return (tone + 0.25 * nz(t)) * exp(-t * 40.0)
+        }
         out["firework"] = buf(0.6) { t in
             let n = 0.45 * nz(t) * exp(-t * 6.0)
             let sweep = 0.3 * sin(twoPi * (600.0 + 900.0 * t) * t) * exp(-t * 5.0)

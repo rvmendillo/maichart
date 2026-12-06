@@ -320,6 +320,7 @@ struct SettingsView: View {
                     Toggle("Hit sounds", isOn: $settings.hitSounds)
                     Toggle("Lane guides", isOn: $settings.showGuides)
                     Toggle("Show touch sensor areas", isOn: $settings.showSensors)
+                    Text("Note skin: put tap.png, star.png, touch.png, outline.png… in Files › MaiChart Studio › Skin (see README there).").font(.caption).foregroundColor(.secondary)
                     VStack(alignment: .leading) { Text("Music volume"); Slider(value: $settings.musicVolume, in: 0...1) }
                     VStack(alignment: .leading) { Text("Effects volume"); Slider(value: $settings.sfxVolume, in: 0...1) }
                 }

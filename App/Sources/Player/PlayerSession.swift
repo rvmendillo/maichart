@@ -78,6 +78,7 @@ final class PlayerSession: ObservableObject {
     private var startChartTime: Double = -2
 
     init(chart: PlayChart, audio: AudioSamples, first: Double, title: String, difficulty: Difficulty, level: String, settings: AppSettings, autoplay: Bool) {
+        Skin.reload()
         self.chart = chart
         self.first = first
         self.title = title
@@ -105,6 +106,8 @@ final class PlayerSession: ObservableObject {
             engine.update(t - 0.2)
         }
         processedEvents = engine.events.count
+        startedSlides.removeAll()
+        slideCursor = 0
         effects.removeAll()
         finishing = false
         audio.start(from: begin + first + settings.playerOffsetMs / 1000)
@@ -135,6 +138,7 @@ final class PlayerSession: ObservableObject {
             engine.update(t)
         }
         consumeEvents(at: t)
+        slideStartSounds(at: t)
         effects.removeAll { t - $0.time > 0.7 }
         if t > chart.finishTime + 1.5 && !finishing {
             // never publish state while SwiftUI is rendering the canvas
@@ -144,6 +148,27 @@ final class PlayerSession: ObservableObject {
                 self.audio.stop()
                 self.state = .finished
             }
+        }
+    }
+
+    private var startedSlides = Set<Int>()
+    private var slideCursor = 0
+
+    /// Like AstroDX: the slide "whoosh" plays when the star starts moving (after its tap), not at the end.
+    private func slideStartSounds(at t: Double) {
+        guard settings.hitSounds else { return }
+        while slideCursor < chart.notes.count && chart.notes[slideCursor].time < t - 30 { slideCursor += 1 }
+        var i = slideCursor
+        while i < chart.notes.count && chart.notes[i].time <= t {
+            let n = chart.notes[i]
+            for (si, sl) in n.slides.enumerated() where t >= sl.startTime && t < sl.startTime + 0.1 {
+                let key = i * 16 + si
+                if !startedSlides.contains(key) && (autoplay || engine.headJudged(note: i) || n.headless) {
+                    startedSlides.insert(key)
+                    audio.play(sound: "slide")
+                }
+            }
+            i += 1
         }
     }
 
@@ -157,7 +182,7 @@ final class PlayerSession: ObservableObject {
             if settings.hitSounds && e.judgment != .miss {
                 if e.isBreak { audio.play(sound: "break") }
                 else if note?.firework == true { audio.play(sound: "firework") }
-                else if e.slideIndex != nil { audio.play(sound: "slide") }
+                else if e.slideIndex != nil { audio.play(sound: "slideend") }
                 else if note?.kind == .touch || note?.kind == .touchHold { audio.play(sound: "touch") }
                 else { audio.play(sound: e.judgment >= .perfect ? "tap" : "great") }
             }
