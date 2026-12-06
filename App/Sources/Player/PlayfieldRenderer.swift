@@ -67,8 +67,10 @@ enum PlayfieldRenderer {
                 let fadeIn = max(0, min(1, (t - appear + 0.3) / 0.45))
                 let consumed: Double
                 if s.autoplay || t >= sl.startTime {
+                    // like AstroDX: arrows vanish one sensor checkpoint at a time, not as a smooth fade
                     let timeProg = max(0, min(1, (t - sl.startTime) / sl.duration))
-                    consumed = s.autoplay ? timeProg : max(s.engine.slideProgress(note: ni, slide: si), 0)
+                    let cps = Double(max(1, s.engine.slideCheckpointCount(note: ni, slide: si)))
+                    consumed = s.autoplay ? (timeProg * cps).rounded(.down) / cps : max(s.engine.slideProgress(note: ni, slide: si), 0)
                 } else { consumed = 0 }
                 let col = sl.isBreak ? MaiColor.breakOrange : (sl.isEach ? MaiColor.eachYellow : MaiColor.slideBlue)
                 let step = 0.11
@@ -88,6 +90,12 @@ enum PlayfieldRenderer {
                 for branch in sl.extraBranches where branch.count == 2 {
                     var p = Path(); p.move(to: pt(branch[0])); p.addLine(to: pt(branch[1]))
                     ctx.stroke(p, with: .color(col.opacity(0.35 * fadeIn)), style: StrokeStyle(lineWidth: R * 0.012, dash: [R * 0.03, R * 0.04]))
+                }
+                // after the tap the star waits on its button (fading in) until the slide starts
+                if t >= n.time && t < sl.startTime {
+                    let wait = max(0.001, sl.startTime - n.time)
+                    let a = 0.35 + 0.6 * min(1, (t - n.time) / wait)
+                    drawStar(&ctx, at: pt(sl.point(atDistance: 0)), radius: R * 0.075, rotation: t * 4, color: col, alpha: a)
                 }
                 // travelling star
                 if t >= sl.startTime && t <= sl.endTime {

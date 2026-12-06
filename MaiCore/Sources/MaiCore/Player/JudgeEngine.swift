@@ -346,6 +346,9 @@ public final class JudgeEngine {
     }
 
     /// Slide progress (0...1) of the player's tracing for drawing consumed arrows.
+    /// Number of sensor checkpoints along a slide (arrows disappear one checkpoint at a time).
+    public func slideCheckpointCount(note: Int, slide: Int) -> Int { slideCheckpoints[note][slide].count }
+
     public func slideProgress(note: Int, slide: Int) -> Double {
         let cps = slideCheckpoints[note][slide].count
         return cps > 0 ? Double(states[note].slideProgress[slide]) / Double(cps) : 0

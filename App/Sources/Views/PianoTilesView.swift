@@ -151,8 +151,10 @@ final class TilesSession: ObservableObject {
             let t = time - (now - ts)
             // the finger has to land on the tile itself (a little slack around it)
             let slack = laneW * 0.35
+            // tap the tile itself, or the pad below the hit line
+            let padTop = size.height * Self.hitFraction - slack * 0.5
             let onTile: (Tile) -> Bool = { [unowned self] tile in
-                self.rect(tile, size: size, at: t).insetBy(dx: 0, dy: -slack).contains(p)
+                p.y >= padTop || self.rect(tile, size: size, at: t).insetBy(dx: 0, dy: -slack).contains(p)
             }
             if let hit = judge.tap(lane: lane, at: t, accept: onTile) {
                 play(hit.tile)
@@ -281,8 +283,8 @@ enum TilesRenderer {
                         ctx.fill(Path(roundedRect: fill, cornerRadius: 6), with: .linearGradient(Gradient(colors: [MaiColor.cyan, MaiColor.pink]), startPoint: CGPoint(x: fill.midX, y: fill.maxY), endPoint: CGPoint(x: fill.midX, y: fill.minY)))
                         if held < 1 && rect.minY < hitY {
                             // held: the button stays under the finger on the hit line
-                            ctx.fill(Path(ellipseIn: CGRect(x: rect.midX - 12, y: hitY - 12, width: 24, height: 24)), with: .color(.white))
-                            ctx.stroke(Path(ellipseIn: CGRect(x: rect.midX - 12, y: hitY - 12, width: 24, height: 24)), with: .color(MaiColor.cyan), lineWidth: 3)
+                            ctx.fill(Path(ellipseIn: CGRect(x: rect.midX - 12, y: hitY + 14, width: 24, height: 24)), with: .color(.white))
+                            ctx.stroke(Path(ellipseIn: CGRect(x: rect.midX - 12, y: hitY + 14, width: 24, height: 24)), with: .color(MaiColor.cyan), lineWidth: 3)
                         }
                     }
                 }
@@ -292,7 +294,7 @@ enum TilesRenderer {
                     var spine = Path(); spine.move(to: CGPoint(x: rect.midX, y: rect.minY + 12)); spine.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - 12))
                     ctx.stroke(spine, with: .color(MaiColor.cyan.opacity(0.8)), style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     // the press button sits where the finger taps: the tile's bottom, stopping on the hit line
-                    let by = min(rect.maxY - 17, hitY - 9)
+                    let by = min(rect.maxY - 17, hitY + 26)
                     if by > rect.minY + 9 {
                         ctx.fill(Path(ellipseIn: CGRect(x: rect.midX - 9, y: by - 9, width: 18, height: 18)), with: .color(MaiColor.cyan))
                     }
