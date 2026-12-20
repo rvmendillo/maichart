@@ -1,0 +1,13 @@
+schema: spec-driven
+skillsScope: project
+
+context: |
+  maichart. Every change must meet .specify/memory/constitution.md.
+  BMAD stories (docs/stories/, _bmad-output/) are the product level; a change here links its story.
+rules:
+  proposal:
+    - Name the BMAD story or the user request it comes from
+    - Say which constitution principles it touches
+  tasks:
+    - Include the tests and the docs (README, CHANGELOG)
+    - End with the project's test gate passing
